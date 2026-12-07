@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 
-PLUGIN = Path(__file__).resolve().parents[1] / "clientweb-terminal9.bash"
+PLUGIN = Path(__file__).resolve().parents[1] / "clientweb-2.0-terminal9.bash"
 
 
 class Terminal9PluginTests(unittest.TestCase):
@@ -73,12 +73,60 @@ class Terminal9PluginTests(unittest.TestCase):
                                  launcher=launcher, terminal9=terminal9)
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("plugin=clientweb\n", result.stdout)
+        self.assertIn("plugin=clientweb-2.0\n", result.stdout)
         self.assertIn(
             f"module_dir={self.config_home / 'terminal9/plugins'}\n",
             result.stdout)
         self.assertIn("url=normalized:https://example.com/a?b=c\n", result.stdout)
         self.assertIn("private=0\n", result.stdout)
+
+    def test_versioned_checkout_precedes_legacy_checkout_for_copied_launcher(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            copied_plugin_dir = home / ".config/terminal9/plugins"
+            copied_plugin_dir.mkdir(parents=True)
+            copied_launcher = copied_plugin_dir / "clientweb-2.0-terminal9.bash"
+            copied_launcher.write_bytes(PLUGIN.read_bytes())
+
+            versioned = home / "CascadeProjects/clientweb_terminal9_plugin-2.0"
+            legacy = home / "CascadeProjects/clientweb_terminal9_plugin"
+            for root in (versioned, legacy):
+                root.mkdir(parents=True)
+                launcher = root / "clientweb"
+                launcher.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+                launcher.chmod(0o755)
+            (versioned / "clientweb-app.cpp").write_text("// CEF\n")
+            (versioned / "cef").mkdir()
+            (versioned / "cef/cef_browser_helper.cpp").write_text("// CEF\n")
+
+            result = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-c",
+                 'source "$1"; _terminal9_clientweb_resolve_root',
+                 "plugin-test", str(copied_launcher)],
+                capture_output=True, text=True,
+                env={"HOME": str(home), "PATH": os.environ.get("PATH", "")},
+                check=False)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), str(versioned))
+
+    def test_stale_legacy_root_override_does_not_select_legacy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            launcher, _, terminal9 = self.setup_fake_tools(directory)
+            legacy = Path(directory) / "legacy"
+            legacy.mkdir()
+            old_launcher = legacy / "clientweb"
+            old_launcher.write_text(
+                "#!/bin/bash\necho legacy\n", encoding="utf-8")
+            old_launcher.chmod(0o755)
+            result = self.invoke(
+                "clientweb", "https://example.com", launcher=launcher,
+                terminal9=terminal9,
+                extra_env={"CLIENTWEB_PLUGIN_ROOT": str(legacy)})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("plugin=clientweb-2.0\n", result.stdout)
+        self.assertNotIn("legacy", result.stdout)
 
     def test_private_url_uses_embedded_ephemeral_clientweb(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -87,7 +135,7 @@ class Terminal9PluginTests(unittest.TestCase):
                                  launcher=launcher, terminal9=terminal9)
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("plugin=clientweb\n", result.stdout)
+        self.assertIn("plugin=clientweb-2.0\n", result.stdout)
         self.assertIn(
             f"module_dir={self.config_home / 'terminal9/plugins'}\n",
             result.stdout)
@@ -140,10 +188,85 @@ class Terminal9PluginTests(unittest.TestCase):
             f"module_dir={self.config_home / 'terminal9/plugins'}\n",
             result.stdout)
         self.assertTrue(
-            (self.config_home / "terminal9/plugins/clientweb-native.so").is_file())
+            (self.config_home /
+             "terminal9/plugins/clientweb-2.0-native.so").is_file())
         self.assertTrue(
             (self.config_home / "terminal9/plugins/cef-browser-helper.bin").is_file())
         self.assertIn("url=normalized:https://example.com\n", result.stdout)
+
+    def test_install_replaces_legacy_user_module_and_launcher(self):
+        with tempfile.TemporaryDirectory() as directory:
+            launcher, module, terminal9 = self.setup_fake_tools(directory)
+            config_home = Path(directory) / "config"
+            plugin_dir = config_home / "terminal9/plugins"
+            plugin_dir.mkdir(parents=True)
+            legacy_module = plugin_dir / "clientweb-native.so"
+            legacy_module.write_bytes(b"legacy WebKit module")
+            legacy_launcher = plugin_dir / "clientweb-terminal9.bash"
+            legacy_launcher.write_text("# legacy launcher\n", encoding="utf-8")
+
+            result = self.invoke(
+                "clientweb", "https://example.com", launcher=launcher,
+                terminal9=terminal9,
+                extra_env={"HOME": str(Path(directory) / "home"),
+                           "XDG_CONFIG_HOME": str(config_home)})
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("plugin=clientweb-2.0\n", result.stdout)
+            self.assertEqual(
+                (plugin_dir / "clientweb-2.0-native.so").read_bytes(),
+                module.read_bytes())
+            manifest = plugin_dir / "clientweb-2.0-terminal9.bash.manifest"
+            self.assertIn("file cef-browser-helper.bin",
+                          manifest.read_text(encoding="ascii"))
+            self.assertIn("data clientweb-2.0",
+                          manifest.read_text(encoding="ascii"))
+            self.assertFalse(legacy_module.exists())
+            self.assertFalse(legacy_launcher.exists())
+
+    def test_install_cleans_legacy_files_before_first_launch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            launcher, _, _ = self.setup_fake_tools(directory)
+            config_home = Path(directory) / "config"
+            plugin_dir = config_home / "terminal9/plugins"
+            plugin_dir.mkdir(parents=True)
+            (plugin_dir / "clientweb-native.so").write_bytes(b"legacy module")
+            (plugin_dir / "clientweb-terminal9.bash").write_text(
+                "# legacy launcher\n", encoding="utf-8")
+
+            result = self.invoke(
+                ":", launcher=launcher,
+                extra_env={"HOME": str(Path(directory) / "home"),
+                           "XDG_CONFIG_HOME": str(config_home)})
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((plugin_dir / "clientweb-native.so").exists())
+            self.assertFalse((plugin_dir / "clientweb-terminal9.bash").exists())
+            self.assertTrue(
+                (plugin_dir /
+                 "clientweb-2.0-terminal9.bash.manifest").is_file())
+            self.assertFalse((plugin_dir / "clientweb-2.0-native.so").exists())
+
+    def test_install_migrates_legacy_standalone_command_link(self):
+        with tempfile.TemporaryDirectory() as directory:
+            launcher, _, _ = self.setup_fake_tools(directory)
+            home = Path(directory) / "home"
+            old_cli = home / "CascadeProjects/clientweb-1.0/clientweb"
+            old_cli.parent.mkdir(parents=True)
+            old_cli.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+            old_cli.chmod(0o755)
+            local_bin = home / ".local/bin"
+            local_bin.mkdir(parents=True)
+            command_link = local_bin / "clientweb"
+            command_link.symlink_to(old_cli)
+            result = self.invoke(
+                ":", launcher=launcher,
+                extra_env={"HOME": str(home)})
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                command_link.resolve(),
+                (Path(directory) / "clientweb").resolve())
 
     def test_built_285_binary_beats_stale_binary_override(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -165,6 +288,26 @@ class Terminal9PluginTests(unittest.TestCase):
             f"module_dir={self.config_home / 'terminal9/plugins'}\n",
             result.stdout)
         self.assertNotIn("stale-binary", result.stdout)
+
+    def test_terminal9_288_checkout_precedes_287(self):
+        with tempfile.TemporaryDirectory() as directory:
+            launcher, _, stale_binary = self.setup_fake_tools(directory)
+            home = Path(directory) / "home"
+            for version in ("2.8.7", "2.8.8"):
+                built_binary = (
+                    home / "CascadeProjects" / f"terminal9-{version}" / "terminal9")
+                built_binary.parent.mkdir(parents=True, exist_ok=True)
+                built_binary.write_text(
+                    f"#!/bin/bash\necho selected-{version}\n", encoding="utf-8")
+                built_binary.chmod(0o755)
+            result = self.invoke(
+                "clientweb", "https://example.com", launcher=launcher,
+                terminal9=stale_binary, extra_env={"HOME": str(home)})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("selected-2.8.8\n", result.stdout)
+        self.assertNotIn("selected-2.8.7", result.stdout)
+        self.assertNotIn("launcher <", result.stdout)
 
     def test_current_native_host_overrides_stale_binary_override(self):
         with tempfile.TemporaryDirectory() as directory:

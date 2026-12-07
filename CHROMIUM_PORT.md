@@ -20,9 +20,11 @@ with Cairo, rather than embedding a native child window. GPU acceleration is
 disabled by default because it crashes on this host; set
 `CLIENTWEB_ENABLE_GPU=1` to opt in.
 
-The 1.0 WebKitGTK projects remain untouched as a rollback, but 2.0 does not
+The 1.0 WebKitGTK projects remain as source checkouts, but 2.0 does not
 silently fall back to WebKit. The CEF SDK stays in the user cache. The plugin
-launcher installs the subprocess helper alongside `clientweb-native.so`.
+launcher installs the subprocess helper alongside `clientweb-2.0-native.so`,
+removes the old user-installed module and Bash launcher, and uses the distinct
+native plugin ID `clientweb-2.0`.
 
 ## Port status
 
@@ -36,7 +38,8 @@ implements:
 - GTK pointer, keyboard, and clipboard input, plus the existing terminal,
   menus, titlebar controls, and native plugin ABI.
 
-The app and native plugin build, and the 36 regression tests pass.
+The app and native plugin build, and the regression suite covers versioned
+module selection and legacy-install cleanup.
 Before replacing 1.0, live-test Terminal9 takeover, private data isolation,
 downloads, popup/context-menu behavior, video seeking, and renderer recovery.
 Wayland operation and concurrent persistent-profile behavior also need

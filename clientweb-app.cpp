@@ -16,6 +16,7 @@
 #include "include/cef_display_handler.h"
 #include "include/cef_life_span_handler.h"
 #include "include/cef_load_handler.h"
+#include "include/cef_menu_model.h"
 #include "include/cef_render_handler.h"
 #include "include/cef_request_context.h"
 #include "include/cef_request_handler.h"
@@ -259,6 +260,7 @@ class ClientWebCefView final : public CefClient,
 public:
     explicit ClientWebCefView(GtkWidget *widget,
                               CefRefPtr<CefRequestContext> context);
+    ~ClientWebCefView() override;
 
     CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
     CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
@@ -289,6 +291,7 @@ public:
     const gchar *GetTitle() const { return title_.c_str(); }
     void SendMouseMove(GdkEventMotion *event);
     void SendMouseButton(GdkEventButton *event, bool pressed);
+    GdkEvent *TakeContextMenuTriggerEvent();
     void SendScroll(GdkEventScroll *event);
     void SendFocus(bool focused);
     void SendKey(GdkEventKey *event, bool pressed);
@@ -308,6 +311,10 @@ public:
     std::string title_;
     std::string pending_uri_;
     CefRefPtr<CefUnresponsiveProcessCallback> hang_callback_;
+    gint64 debug_last_wheel_log_us_ = 0;
+    // GTK's popup takes focus temporarily; this must not cancel CEF's
+    // outstanding context-menu callback. Accessed only on the GTK thread.
+    bool context_menu_visible = false;
 
     bool OnBeforePopup(CefRefPtr<CefBrowser> browser,
                        CefRefPtr<CefFrame> frame, int popup_id,
@@ -355,6 +362,11 @@ public:
                              CefRefPtr<CefFrame> frame,
                              CefRefPtr<CefContextMenuParams> params,
                              CefRefPtr<CefMenuModel> model) override;
+    bool RunContextMenu(CefRefPtr<CefBrowser> browser,
+                        CefRefPtr<CefFrame> frame,
+                        CefRefPtr<CefContextMenuParams> params,
+                        CefRefPtr<CefMenuModel> model,
+                        CefRefPtr<CefRunContextMenuCallback> callback) override;
     bool OnContextMenuCommand(CefRefPtr<CefBrowser> browser,
                               CefRefPtr<CefFrame> frame,
                               CefRefPtr<CefContextMenuParams> params,
@@ -393,6 +405,8 @@ private:
     std::atomic<bool> first_paint_logged_{false};
     std::atomic<bool> first_draw_logged_{false};
     std::mutex frame_mutex_;
+    std::mutex context_menu_event_mutex_;
+    GdkEvent *context_menu_trigger_event_ = nullptr;
     std::vector<unsigned char> frame_;
     int frame_width_ = 0;
     int frame_height_ = 0;
@@ -590,7 +604,7 @@ static void set_window_title(ClientWebWindow *owner, const gchar *title)
     if (!owner || !title)
         return;
     const gchar *display_title = owner->embedded
-        ? "terminal9-CLIentweb" : title;
+        ? "terminal9-CLIentWeb 2.0" : title;
     gtk_window_set_title(GTK_WINDOW(owner->window), display_title);
     if (owner->header_bar)
         gtk_header_bar_set_title(GTK_HEADER_BAR(owner->header_bar),
@@ -1099,6 +1113,7 @@ static void cef_store_view(GtkWidget *widget,
             if (!holder || !*holder)
                 return;
             (*holder)->SetOwner(nullptr);
+            (*holder)->widget = nullptr;
             if ((*holder)->browser && (*holder)->browser->IsValid())
                 (*holder)->browser->GetHost()->CloseBrowser(true);
         }),
@@ -1108,6 +1123,382 @@ static void cef_store_view(GtkWidget *widget,
 static constexpr int kOpenLinkInClientWebWindow = MENU_ID_USER_FIRST + 1;
 static constexpr int kOpenImageInClientWebWindow = MENU_ID_USER_FIRST + 2;
 static constexpr int kOpenLinkHere = MENU_ID_USER_FIRST + 3;
+static constexpr int kDownloadLinkAs = MENU_ID_USER_FIRST + 4;
+static constexpr int kOpenLinkInNewTab = MENU_ID_USER_FIRST + 5;
+static constexpr int kOpenLinkInPrivateWindow = MENU_ID_USER_FIRST + 6;
+static constexpr int kCopyLinkAddress = MENU_ID_USER_FIRST + 7;
+
+struct CefGtkContextMenuItem {
+    CefMenuModel::MenuItemType type = MENUITEMTYPE_NONE;
+    int command_id = -1;
+    std::string label;
+    bool enabled = true;
+    bool checked = false;
+    std::vector<CefGtkContextMenuItem> children;
+};
+
+struct CefGtkContextMenuState {
+    CefRefPtr<CefRunContextMenuCallback> callback;
+    CefRefPtr<ClientWebCefView> view;
+    bool completed = false;
+};
+
+struct CefGtkContextMenuRequest {
+    CefRefPtr<ClientWebCefView> view;
+    CefRefPtr<CefRunContextMenuCallback> callback;
+    std::vector<CefGtkContextMenuItem> items;
+    int x = 0;
+    int y = 0;
+    bool has_link = false;
+    bool has_image = false;
+};
+
+static std::vector<CefGtkContextMenuItem> snapshot_cef_menu_model(
+    CefRefPtr<CefMenuModel> model)
+{
+    std::vector<CefGtkContextMenuItem> items;
+    if (!model)
+        return items;
+    items.reserve(model->GetCount());
+    for (size_t index = 0; index < model->GetCount(); ++index) {
+        if (!model->IsVisibleAt(index))
+            continue;
+        CefGtkContextMenuItem item;
+        item.type = model->GetTypeAt(index);
+        item.command_id = model->GetCommandIdAt(index);
+        item.label = model->GetLabelAt(index).ToString();
+        item.enabled = model->IsEnabledAt(index);
+        if (item.type == MENUITEMTYPE_CHECK ||
+            item.type == MENUITEMTYPE_RADIO)
+            item.checked = model->IsCheckedAt(index);
+        if (item.type == MENUITEMTYPE_SUBMENU)
+            item.children = snapshot_cef_menu_model(model->GetSubMenuAt(index));
+        items.push_back(std::move(item));
+    }
+    return items;
+}
+
+static bool is_clientweb_context_command(int command_id)
+{
+    return command_id == kOpenLinkInClientWebWindow ||
+           command_id == kOpenImageInClientWebWindow ||
+           command_id == kOpenLinkHere ||
+           command_id == kDownloadLinkAs ||
+           command_id == kOpenLinkInNewTab ||
+           command_id == kOpenLinkInPrivateWindow ||
+           command_id == kCopyLinkAddress;
+}
+
+static void remove_clientweb_context_items(
+    std::vector<CefGtkContextMenuItem> &items)
+{
+    bool removed = false;
+    while (!items.empty() &&
+           is_clientweb_context_command(items.back().command_id)) {
+        items.pop_back();
+        removed = true;
+    }
+    if (removed && !items.empty() &&
+        items.back().type == MENUITEMTYPE_SEPARATOR)
+        items.pop_back();
+}
+
+class CefGtkContextMenuResponseTask final : public CefTask {
+public:
+    CefGtkContextMenuResponseTask(
+        CefRefPtr<CefRunContextMenuCallback> callback, int command_id)
+        : callback_(callback), command_id_(command_id) {}
+
+    void Execute() override
+    {
+        if (!callback_)
+            return;
+        if (command_id_ < 0)
+            callback_->Cancel();
+        else
+            callback_->Continue(command_id_, EVENTFLAG_NONE);
+    }
+
+private:
+    CefRefPtr<CefRunContextMenuCallback> callback_;
+    int command_id_;
+    IMPLEMENT_REFCOUNTING(CefGtkContextMenuResponseTask);
+};
+
+static void respond_to_cef_context_menu(
+    CefRefPtr<CefRunContextMenuCallback> callback, int command_id)
+{
+    if (callback &&
+        !CefPostTask(TID_UI,
+                     new CefGtkContextMenuResponseTask(callback, command_id)))
+        error_log("ClientWeb: could not post the CEF context-menu response.");
+}
+
+static void complete_cef_gtk_context_menu(CefGtkContextMenuState *state,
+                                          int command_id)
+{
+    if (!state || state->completed)
+        return;
+    state->completed = true;
+    debug_log("CEF GTK menu response command=%d", command_id);
+    respond_to_cef_context_menu(state->callback, command_id);
+}
+
+static void on_cef_gtk_context_menu_item_activated(GtkMenuItem *item,
+                                                    gpointer data)
+{
+    auto *state = static_cast<CefGtkContextMenuState *>(data);
+    const int encoded_command = GPOINTER_TO_INT(
+        g_object_get_data(G_OBJECT(item), "cef-context-menu-command"));
+    if (encoded_command > 0)
+        complete_cef_gtk_context_menu(state, encoded_command - 1);
+}
+
+static void append_gtk_context_command(GtkWidget *menu,
+                                       CefGtkContextMenuState *state,
+                                       int command_id,
+                                       const char *label)
+{
+    GtkWidget *item = gtk_menu_item_new_with_label(label);
+    gtk_widget_set_size_request(item, -1, 28);
+    g_object_set_data(G_OBJECT(item), "cef-context-menu-command",
+                      GINT_TO_POINTER(command_id + 1));
+    g_signal_connect(item, "activate",
+                     G_CALLBACK(on_cef_gtk_context_menu_item_activated), state);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+}
+
+static void style_cef_context_menu(GtkWidget *menu)
+{
+    static bool provider_installed = false;
+    gtk_style_context_add_class(gtk_widget_get_style_context(menu),
+                                "clientweb-cef-context-menu");
+    if (provider_installed)
+        return;
+
+    GdkScreen *screen = gdk_screen_get_default();
+    if (!screen)
+        return;
+    static constexpr const char *css =
+        "menu.clientweb-cef-context-menu {"
+        " background-color: #202830; color: #f6f3ec;"
+        " border: 1px solid #58636c;"
+        "}"
+        "menu.clientweb-cef-context-menu menuitem,"
+        "menu.clientweb-cef-context-menu menuitem label {"
+        " color: #f6f3ec; background-color: #202830;"
+        " min-height: 28px; padding: 4px 10px;"
+        "}"
+        "menu.clientweb-cef-context-menu menuitem:hover {"
+        " color: #ffffff; background-color: #405462;"
+        "}"
+        "menu.clientweb-cef-context-menu separator {"
+        " background-color: #58636c; min-height: 1px;"
+        "}";
+    GtkCssProvider *provider = gtk_css_provider_new();
+    GError *error = nullptr;
+    if (gtk_css_provider_load_from_data(provider, css, -1, &error)) {
+        gtk_style_context_add_provider_for_screen(
+            screen, GTK_STYLE_PROVIDER(provider),
+            GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+        provider_installed = true;
+    } else {
+        error_log("ClientWeb: context menu styling failed: %s",
+                  error ? error->message : "unknown CSS error");
+    }
+    if (error)
+        g_error_free(error);
+    g_object_unref(provider);
+}
+
+static void debug_log_gtk_context_menu_rows(GtkWidget *menu)
+{
+    if (!debug_enabled())
+        return;
+    GList *rows = gtk_container_get_children(GTK_CONTAINER(menu));
+    debug_log("CEF GTK menu rows=%u", g_list_length(rows));
+    guint index = 0;
+    for (GList *row = rows; row; row = row->next, ++index) {
+        GtkWidget *item = GTK_WIDGET(row->data);
+        const gchar *label = GTK_IS_MENU_ITEM(item) ?
+            gtk_menu_item_get_label(GTK_MENU_ITEM(item)) : nullptr;
+        debug_log("CEF GTK menu row=%u visible=%d label=%s", index,
+                  gtk_widget_get_visible(item),
+                  label && *label ? label : "(separator-or-empty)");
+    }
+    g_list_free(rows);
+}
+
+static GtkWidget *build_gtk_context_menu(
+    const std::vector<CefGtkContextMenuItem> &items,
+    CefGtkContextMenuState *state)
+{
+    GtkWidget *menu = gtk_menu_new();
+    for (const CefGtkContextMenuItem &item_data : items) {
+        GtkWidget *item = nullptr;
+        switch (item_data.type) {
+        case MENUITEMTYPE_SEPARATOR:
+            item = gtk_separator_menu_item_new();
+            break;
+        case MENUITEMTYPE_COMMAND:
+            item = gtk_menu_item_new_with_label(item_data.label.c_str());
+            break;
+        case MENUITEMTYPE_CHECK:
+        case MENUITEMTYPE_RADIO:
+            item = gtk_check_menu_item_new_with_label(item_data.label.c_str());
+            gtk_check_menu_item_set_active(
+                GTK_CHECK_MENU_ITEM(item), item_data.checked);
+            if (item_data.type == MENUITEMTYPE_RADIO)
+                gtk_check_menu_item_set_draw_as_radio(
+                    GTK_CHECK_MENU_ITEM(item), TRUE);
+            break;
+        case MENUITEMTYPE_SUBMENU: {
+            item = gtk_menu_item_new_with_label(item_data.label.c_str());
+            GtkWidget *submenu =
+                build_gtk_context_menu(item_data.children, state);
+            gtk_menu_item_set_submenu(GTK_MENU_ITEM(item), submenu);
+            break;
+        }
+        default:
+            continue;
+        }
+        if (item_data.type != MENUITEMTYPE_SEPARATOR) {
+            gtk_widget_set_sensitive(item, item_data.enabled);
+            gtk_widget_set_size_request(item, -1, 28);
+            if ((item_data.type == MENUITEMTYPE_COMMAND ||
+                 item_data.type == MENUITEMTYPE_CHECK ||
+                 item_data.type == MENUITEMTYPE_RADIO) &&
+                item_data.command_id >= 0) {
+                g_object_set_data(
+                    G_OBJECT(item), "cef-context-menu-command",
+                    GINT_TO_POINTER(item_data.command_id + 1));
+                g_signal_connect(
+                    item, "activate",
+                    G_CALLBACK(on_cef_gtk_context_menu_item_activated), state);
+            }
+        }
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+    }
+    return menu;
+}
+
+static void destroy_cef_gtk_context_menu_state(gpointer data)
+{
+    delete static_cast<CefGtkContextMenuState *>(data);
+}
+
+static void on_cef_gtk_context_menu_destroy(GtkWidget *, gpointer data)
+{
+    auto *state = static_cast<CefGtkContextMenuState *>(data);
+    complete_cef_gtk_context_menu(state, -1);
+    if (state->view)
+        state->view->context_menu_visible = false;
+}
+
+static void on_cef_gtk_context_menu_selection_done(GtkMenuShell *menu,
+                                                    gpointer)
+{
+    gtk_widget_destroy(GTK_WIDGET(menu));
+}
+
+static GdkEvent *make_context_menu_trigger_event(GdkWindow *window,
+                                                  gint x, gint y)
+{
+    GdkEvent *event = gdk_event_new(GDK_BUTTON_PRESS);
+    auto *button = reinterpret_cast<GdkEventButton *>(event);
+    button->window = GDK_WINDOW(g_object_ref(window));
+    button->send_event = TRUE;
+    button->time = gtk_get_current_event_time();
+    button->x = x;
+    button->y = y;
+    button->button = 3;
+    GdkDisplay *display = gdk_window_get_display(window);
+    GdkSeat *seat = display ? gdk_display_get_default_seat(display) : nullptr;
+    GdkDevice *device = seat ? gdk_seat_get_pointer(seat) : nullptr;
+    if (device) {
+        button->device = device;
+        gdk_event_set_device(event, device);
+    }
+    gint root_x = 0;
+    gint root_y = 0;
+    gdk_window_get_origin(window, &root_x, &root_y);
+    button->x_root = root_x + x;
+    button->y_root = root_y + y;
+    return event;
+}
+
+static gboolean show_cef_gtk_context_menu(gpointer data)
+{
+    std::unique_ptr<CefGtkContextMenuRequest> request(
+        static_cast<CefGtkContextMenuRequest *>(data));
+    if (!request->view || !request->view->widget || !request->callback ||
+        (request->items.empty() && !request->has_link && !request->has_image)) {
+        respond_to_cef_context_menu(request->callback, -1);
+        return G_SOURCE_REMOVE;
+    }
+
+    auto *state = new CefGtkContextMenuState;
+    state->callback = request->callback;
+    state->view = request->view;
+    state->view->context_menu_visible = true;
+    GtkWidget *menu = build_gtk_context_menu(request->items, state);
+    const bool has_default_items = !request->items.empty();
+    if ((request->has_link || request->has_image) && has_default_items &&
+        request->items.back().type != MENUITEMTYPE_SEPARATOR)
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu),
+                              gtk_separator_menu_item_new());
+    if (request->has_link) {
+        append_gtk_context_command(menu, state, kOpenLinkHere,
+                                   "Open Link in This Tab");
+        append_gtk_context_command(menu, state, kOpenLinkInNewTab,
+                                   "Open in New Tab");
+        append_gtk_context_command(menu, state,
+                                   kOpenLinkInClientWebWindow,
+                                   "Open Link in New Window");
+        append_gtk_context_command(menu, state, kOpenLinkInPrivateWindow,
+                                   "Open Link in Private Window");
+        append_gtk_context_command(menu, state, kCopyLinkAddress,
+                                   "Copy Link Address");
+        append_gtk_context_command(menu, state, kDownloadLinkAs,
+                                   "Save Link As...");
+    }
+    if (request->has_image)
+        append_gtk_context_command(menu, state,
+                                   kOpenImageInClientWebWindow,
+                                   "Open Image in New Window");
+    g_object_set_data_full(G_OBJECT(menu), "cef-context-menu-state", state,
+                           destroy_cef_gtk_context_menu_state);
+    g_signal_connect(menu, "selection-done",
+                     G_CALLBACK(on_cef_gtk_context_menu_selection_done),
+                     nullptr);
+    g_signal_connect(menu, "destroy",
+                     G_CALLBACK(on_cef_gtk_context_menu_destroy), state);
+    gtk_menu_attach_to_widget(GTK_MENU(menu), request->view->widget, nullptr);
+    style_cef_context_menu(menu);
+    gtk_widget_show_all(menu);
+    debug_log_gtk_context_menu_rows(menu);
+
+    GdkEvent *trigger_event =
+        request->view->TakeContextMenuTriggerEvent();
+    if (!trigger_event) {
+        GdkWindow *view_window =
+            gtk_widget_get_window(request->view->widget);
+        if (view_window && GDK_IS_WINDOW(view_window))
+            trigger_event = make_context_menu_trigger_event(
+                view_window, request->x, request->y);
+    }
+    if (trigger_event) {
+        if (debug_enabled())
+            debug_log("CEF GTK popup pointer trigger-type=%d",
+                      trigger_event->type);
+        gtk_menu_popup_at_pointer(GTK_MENU(menu), trigger_event);
+        gdk_event_free(trigger_event);
+    } else {
+        error_log("ClientWeb: cannot anchor GTK context menu to its view.");
+        gtk_widget_destroy(menu);
+    }
+    return G_SOURCE_REMOVE;
+}
 
 static CefRefPtr<CefRequestContext> cef_context_from_holder(void *holder);
 
@@ -1261,6 +1652,21 @@ ClientWebCefView::ClientWebCefView(
     if (widget)
         g_object_add_weak_pointer(G_OBJECT(widget),
                                   reinterpret_cast<gpointer *>(&widget));
+}
+
+ClientWebCefView::~ClientWebCefView()
+{
+    std::lock_guard<std::mutex> lock(context_menu_event_mutex_);
+    if (context_menu_trigger_event_)
+        gdk_event_free(context_menu_trigger_event_);
+}
+
+GdkEvent *ClientWebCefView::TakeContextMenuTriggerEvent()
+{
+    std::lock_guard<std::mutex> lock(context_menu_event_mutex_);
+    GdkEvent *event = context_menu_trigger_event_;
+    context_menu_trigger_event_ = nullptr;
+    return event;
 }
 
 void ClientWebCefView::CreateBrowser()
@@ -1708,6 +2114,14 @@ void ClientWebCefView::SendMouseButton(GdkEventButton *event, bool pressed)
 {
     if (!browser || !event)
         return;
+    if (pressed && event->button == 3) {
+        GdkEvent *copy = gdk_event_copy(
+            reinterpret_cast<const GdkEvent *>(event));
+        std::lock_guard<std::mutex> lock(context_menu_event_mutex_);
+        if (context_menu_trigger_event_)
+            gdk_event_free(context_menu_trigger_event_);
+        context_menu_trigger_event_ = copy;
+    }
     CefMouseEvent mouse;
     mouse.x = static_cast<int>(event->x);
     mouse.y = static_cast<int>(event->y);
@@ -1753,13 +2167,26 @@ void ClientWebCefView::SendScroll(GdkEventScroll *event)
     else if (event->direction == GDK_SCROLL_RIGHT)
         browser->GetHost()->SendMouseWheelEvent(mouse, 120, 0);
     else if (event->direction == GDK_SCROLL_SMOOTH) {
-        gdouble delta_x = 0;
-        gdouble delta_y = 0;
-        gdk_event_get_scroll_deltas(reinterpret_cast<GdkEvent *>(event),
-                                    &delta_x, &delta_y);
-        browser->GetHost()->SendMouseWheelEvent(
-            mouse, static_cast<int>(delta_x * 120),
-            static_cast<int>(delta_y * 120));
+        gdouble delta_x = event->delta_x;
+        gdouble delta_y = event->delta_y;
+        if (!gdk_event_get_scroll_deltas(reinterpret_cast<GdkEvent *>(event),
+                                         &delta_x, &delta_y)) {
+            delta_x = event->delta_x;
+            delta_y = event->delta_y;
+        }
+        const int wheel_x = static_cast<int>(std::lround(delta_x * 120.0));
+        const int wheel_y = static_cast<int>(std::lround(-delta_y * 120.0));
+        if (debug_enabled()) {
+            const gint64 now = g_get_monotonic_time();
+            if (now - debug_last_wheel_log_us_ >= 500000) {
+                debug_log("CEF smooth wheel tab=%u gdk-delta=%.4f,%.4f "
+                          "cef-delta=%d,%d",
+                          owner_ ? owner_->tab_id : 0,
+                          delta_x, delta_y, wheel_x, wheel_y);
+                debug_last_wheel_log_us_ = now;
+            }
+        }
+        browser->GetHost()->SendMouseWheelEvent(mouse, wheel_x, wheel_y);
         return;
     }
     if (delta_y)
@@ -1768,7 +2195,7 @@ void ClientWebCefView::SendScroll(GdkEventScroll *event)
 
 void ClientWebCefView::SendFocus(bool focused)
 {
-    if (browser)
+    if (browser && (focused || !context_menu_visible))
         browser->GetHost()->SetFocus(focused);
 }
 
@@ -1776,6 +2203,9 @@ void ClientWebCefView::SendKey(GdkEventKey *event, bool pressed)
 {
     if (!browser || !event)
         return;
+    if (debug_enabled())
+        debug_log("CEF key forwarded tab=%u phase=%s",
+                  owner_ ? owner_->tab_id : 0, pressed ? "press" : "release");
     CefKeyEvent key;
     key.type = pressed ? KEYEVENT_KEYDOWN : KEYEVENT_KEYUP;
     switch (event->keyval) {
@@ -1830,55 +2260,127 @@ void ClientWebCefView::SendKey(GdkEventKey *event, bool pressed)
     }
 }
 
+bool ClientWebCefView::RunContextMenu(
+    CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>,
+    CefRefPtr<CefContextMenuParams> params, CefRefPtr<CefMenuModel> model,
+    CefRefPtr<CefRunContextMenuCallback> callback)
+{
+    if (!params || !model || !callback || !widget)
+        return false;
+
+    auto *request = new CefGtkContextMenuRequest;
+    request->view = this;
+    request->callback = callback;
+    request->items = snapshot_cef_menu_model(model);
+    request->has_link = !params->GetLinkUrl().empty();
+    request->has_image = !params->GetSourceUrl().empty();
+    remove_clientweb_context_items(request->items);
+    request->x = params->GetXCoord();
+    request->y = params->GetYCoord();
+    if (debug_enabled())
+        debug_log("CEF GTK context menu tab=%u defaults=%zu link=%d image=%d "
+                  "x=%d y=%d",
+                  owner_ ? owner_->tab_id : 0, request->items.size(),
+                  request->has_link, request->has_image, request->x,
+                  request->y);
+    if (!g_idle_add_full(G_PRIORITY_DEFAULT, show_cef_gtk_context_menu,
+                         request, nullptr)) {
+        respond_to_cef_context_menu(callback, -1);
+        delete request;
+    }
+    return true;
+}
+
 void ClientWebCefView::OnBeforeContextMenu(
     CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>,
     CefRefPtr<CefContextMenuParams> params, CefRefPtr<CefMenuModel> model)
 {
-    if (params->GetLinkUrl().empty() && params->GetSourceUrl().empty())
+    const bool has_link = !params->GetLinkUrl().empty();
+    const bool has_image = !params->GetSourceUrl().empty();
+    if (debug_enabled())
+        debug_log("CEF context menu tab=%u link=%d image=%d",
+                  owner_ ? owner_->tab_id : 0, has_link, has_image);
+    if (!has_link && !has_image)
         return;
-    model->AddSeparator();
-    if (!params->GetLinkUrl().empty()) {
-        model->AddItem(kOpenLinkHere, "Open Link in Current Tab");
-        model->AddItem(kOpenLinkInClientWebWindow,
-                       "Open Link in New ClientWeb Window");
+    const bool separator_added = model->AddSeparator();
+    bool current_tab_added = false;
+    bool new_window_added = false;
+    bool image_window_added = false;
+    bool save_link_added = false;
+    if (has_link) {
+        current_tab_added = model->AddItem(
+            kOpenLinkHere, "Open Link in This Tab");
+        model->AddItem(kOpenLinkInNewTab, "Open in New Tab");
+        new_window_added = model->AddItem(
+            kOpenLinkInClientWebWindow, "Open Link in New Window");
+        model->AddItem(kOpenLinkInPrivateWindow, "Open Link in Private Window");
+        model->AddItem(kCopyLinkAddress, "Copy Link Address");
+        save_link_added = model->AddItem(kDownloadLinkAs, "Save Link As...");
     }
-    if (!params->GetSourceUrl().empty())
-        model->AddItem(kOpenImageInClientWebWindow,
-                       "Open Image in New ClientWeb Window");
+    if (has_image)
+        image_window_added = model->AddItem(
+            kOpenImageInClientWebWindow,
+            "Open Image in New Window");
+    if (debug_enabled())
+        debug_log("CEF context items tab=%u separator=%d current=%d "
+                  "new-window=%d save-link=%d image-window=%d count=%zu",
+                  owner_ ? owner_->tab_id : 0, separator_added,
+                  current_tab_added, new_window_added, save_link_added,
+                  image_window_added, model->GetCount());
 }
 
 bool ClientWebCefView::OnContextMenuCommand(
-    CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>,
+    CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame>,
     CefRefPtr<CefContextMenuParams> params, int command_id, EventFlags)
 {
+    if (debug_enabled())
+        debug_log("CEF context menu command tab=%u id=%d",
+                  owner_ ? owner_->tab_id : 0, command_id);
     if (!owner_)
         return false;
-    std::string uri;
-    if (command_id == kOpenLinkHere) {
+    if (command_id == kDownloadLinkAs) {
         const std::string link = params->GetLinkUrl().ToString();
-        if (!link.empty())
-            LoadUri(link);
-        return true;
-    } else if (command_id == kOpenLinkInClientWebWindow)
-        uri = params->GetLinkUrl().ToString();
-    else if (command_id == kOpenImageInClientWebWindow)
-        uri = params->GetSourceUrl().ToString();
-    else
+        if (!link.empty() && browser && browser->GetHost()) {
+            if (debug_enabled())
+                debug_log("CEF context menu save-link activated tab=%u",
+                          owner_->tab_id);
+            browser->GetHost()->StartDownload(link);
+            return true;
+        }
         return false;
-    g_main_context_invoke(
-        nullptr,
+    }
+    if (!is_clientweb_context_command(command_id))
+        return false;
+    struct Action {
+        CefRefPtr<ClientWebCefView> view;
+        int command;
+        std::string link;
+        std::string image;
+    };
+    auto *action = new Action{this, command_id,
+                             params->GetLinkUrl().ToString(),
+                             params->GetSourceUrl().ToString()};
+    // Always dispatch GTK actions on its main loop, retaining the view until
+    // dispatch. Its owner is cleared if the tab is closed in the meantime.
+    g_idle_add_full(G_PRIORITY_DEFAULT,
         [](gpointer data) -> gboolean {
-            auto *request = static_cast<std::pair<ClientWeb *, std::string> *>(data);
-            if (request->first && !request->first->closing)
-                create_child_window(request->first,
-                                    request->first->private_mode ||
-                                        request->first->private_window ||
-                                        request->first->private_mode_persistent,
-                                    request->second.c_str());
-            delete request;
+            auto *action = static_cast<Action *>(data);
+            ClientWeb *app = action->view->owner_;
+            if (!app || app->closing || !action->view->widget)
+                return G_SOURCE_REMOVE;
+            app->context_link_uri = action->link;
+            app->context_image_uri = action->image;
+            switch (action->command) {
+            case kOpenLinkHere: on_open_link_here(nullptr, nullptr, app); break;
+            case kOpenLinkInNewTab: on_open_link_in_new_tab(nullptr, nullptr, app); break;
+            case kOpenLinkInClientWebWindow: on_open_link_in_new_window(nullptr, nullptr, app); break;
+            case kOpenLinkInPrivateWindow: on_open_link_in_private_window(nullptr, nullptr, app); break;
+            case kCopyLinkAddress: on_copy_link(nullptr, nullptr, app); break;
+            case kOpenImageInClientWebWindow: on_open_image_in_new_window(nullptr, nullptr, app); break;
+            }
             return G_SOURCE_REMOVE;
         },
-        new std::pair<ClientWeb *, std::string>(owner_, uri));
+        action, [](gpointer data) { delete static_cast<Action *>(data); });
     return true;
 }
 
@@ -1909,10 +2411,42 @@ bool ClientWebCefView::OnBeforePopup(
     return true;
 }
 
-bool ClientWebCefView::OnBeforeBrowse(
-    CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, CefRefPtr<CefRequest>, bool,
-    bool)
+static bool is_direct_video_file_url(const std::string &url)
 {
+    const size_t suffix = url.find_first_of("?#");
+    const std::string path = url.substr(0, suffix);
+    const size_t dot = path.find_last_of('.');
+    const size_t slash = path.find_last_of('/');
+    if (dot == std::string::npos ||
+        (slash != std::string::npos && dot < slash))
+        return false;
+    std::string extension = path.substr(dot);
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](unsigned char c) {
+                       return static_cast<char>(std::tolower(c));
+                   });
+    return extension == ".mp4" || extension == ".m4v" ||
+           extension == ".webm" || extension == ".mov" ||
+           extension == ".mkv" || extension == ".avi" ||
+           extension == ".ogv" || extension == ".mpg" ||
+           extension == ".mpeg" || extension == ".3gp";
+}
+
+bool ClientWebCefView::OnBeforeBrowse(
+    CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
+    CefRefPtr<CefRequest> request, bool user_gesture, bool is_redirect)
+{
+    if (browser && frame && frame->IsMain() && request && user_gesture &&
+        !is_redirect) {
+        const std::string url = request->GetURL().ToString();
+        if (is_direct_video_file_url(url)) {
+            if (debug_enabled())
+                debug_log("CEF direct video link routed to download tab=%u",
+                          owner_ ? owner_->tab_id : 0);
+            browser->GetHost()->StartDownload(url);
+            return true;
+        }
+    }
     return false;
 }
 
@@ -1986,10 +2520,16 @@ static gboolean show_cef_download_dialog(gpointer data)
     }
     gchar *downloads = g_build_filename(g_get_home_dir(), "Downloads", nullptr);
     g_mkdir_with_parents(downloads, 0700);
+    GtkWindow *parent = choice->owner->window &&
+        GTK_IS_WINDOW(choice->owner->window) ?
+        GTK_WINDOW(choice->owner->window) : nullptr;
     GtkWidget *dialog = gtk_file_chooser_dialog_new(
-        "Save Download", GTK_WINDOW(choice->owner->window),
+        "Save Download", parent,
         GTK_FILE_CHOOSER_ACTION_SAVE, "_Cancel", GTK_RESPONSE_CANCEL,
         "_Save", GTK_RESPONSE_ACCEPT, nullptr);
+    gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+    if (parent)
+        gtk_window_set_destroy_with_parent(GTK_WINDOW(dialog), TRUE);
     gtk_file_chooser_set_do_overwrite_confirmation(
         GTK_FILE_CHOOSER(dialog), TRUE);
     gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(dialog), downloads);
@@ -2005,7 +2545,8 @@ static gboolean show_cef_download_dialog(gpointer data)
         [](gpointer ptr) {
             delete static_cast<CefRefPtr<CefBeforeDownloadCallback> *>(ptr);
         });
-    gtk_widget_show(dialog);
+    gtk_widget_show_all(dialog);
+    gtk_window_present(GTK_WINDOW(dialog));
     return G_SOURCE_REMOVE;
 }
 
@@ -2019,7 +2560,14 @@ bool ClientWebCefView::OnBeforeDownload(
     }
     auto *choice = new CefDownloadChoice{
         owner_, callback, suggested_name.ToString()};
-    g_main_context_invoke(nullptr, show_cef_download_dialog, choice);
+    if (debug_enabled())
+        debug_log("CEF download prompt tab=%u filename=%s",
+                  owner_->tab_id, choice->filename.c_str());
+    if (!g_idle_add_full(G_PRIORITY_DEFAULT, show_cef_download_dialog,
+                         choice, nullptr)) {
+        delete choice;
+        error_log("ClientWeb: could not schedule the download dialog.");
+    }
     return true;
 }
 
@@ -2052,10 +2600,12 @@ void ClientWebCefView::OnDownloadUpdated(
         message = "Downloading " + item->GetSuggestedFileName().ToString() +
             " (" + std::to_string(std::max(0, item->GetPercentComplete())) +
             "%)";
-    if (!message.empty())
-        g_main_context_invoke(
-            nullptr, show_cef_download_status,
-            new CefDownloadStatus{owner_, message});
+    if (!message.empty()) {
+        auto *status = new CefDownloadStatus{owner_, message};
+        if (!g_idle_add_full(G_PRIORITY_DEFAULT, show_cef_download_status,
+                             status, nullptr))
+            delete status;
+    }
 }
 
 static std::string trim(const gchar *text)
@@ -2246,8 +2796,13 @@ static void connect_web_view_signals(ClientWeb *app)
     gtk_widget_set_can_focus(app->web_view, TRUE);
     gtk_widget_add_events(app->web_view,
                          GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
+                         GDK_KEY_PRESS_MASK | GDK_KEY_RELEASE_MASK |
                          GDK_POINTER_MOTION_MASK | GDK_SCROLL_MASK |
                          GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
+    g_signal_connect(app->web_view, "key-press-event",
+                     G_CALLBACK(on_web_view_key_press), app);
+    g_signal_connect(app->web_view, "key-release-event",
+                     G_CALLBACK(on_web_view_key_release), app);
     g_signal_connect(app->web_view, "button-press-event",
                      G_CALLBACK(on_web_button_press), app);
     g_signal_connect(app->web_view, "button-release-event",
@@ -4856,10 +5411,6 @@ static BrowserSubtab *create_browser_subtab(ClientWeb *app, const gchar *uri,
     app->requested_uri.clear();
     app->context_link_uri.clear();
     connect_web_view_signals(app);
-    g_signal_connect(view, "key-press-event",
-                     G_CALLBACK(on_web_view_key_press), app);
-    g_signal_connect(view, "key-release-event",
-                     G_CALLBACK(on_web_view_key_release), app);
     gtk_notebook_set_current_page(GTK_NOTEBOOK(app->browser_notebook),
                                   page_number);
 
@@ -5492,6 +6043,9 @@ static gboolean on_web_view_key_press(GtkWidget *widget, GdkEventKey *event,
                                       gpointer data)
 {
     auto *app = static_cast<ClientWeb *>(data);
+    if (debug_enabled())
+        debug_log("GTK browser key press delivered tab=%u focused=%d",
+                  app->tab_id, gtk_widget_has_focus(widget));
     const bool control = (event->state & GDK_CONTROL_MASK) != 0;
     if (gtk_widget_get_visible(app->browser_page) &&
         (event->keyval == GDK_KEY_F5 ||
@@ -5504,18 +6058,18 @@ static gboolean on_web_view_key_press(GtkWidget *widget, GdkEventKey *event,
         return TRUE;
     if (widget == app->address)
         return FALSE;
-    if (ClientWebCefView *state = cef_view_state(app->web_view)) {
+    if (ClientWebCefView *state = cef_view_state(widget)) {
         state->SendKey(event, true);
         return TRUE;
     }
     return FALSE;
 }
 
-static gboolean on_web_view_key_release(GtkWidget *, GdkEventKey *event,
+static gboolean on_web_view_key_release(GtkWidget *widget, GdkEventKey *event,
                                         gpointer data)
 {
-    auto *app = static_cast<ClientWeb *>(data);
-    if (ClientWebCefView *state = cef_view_state(app->web_view)) {
+    (void)data;
+    if (ClientWebCefView *state = cef_view_state(widget)) {
         state->SendKey(event, false);
         return TRUE;
     }
@@ -5889,8 +6443,8 @@ void destroy_native_window_widget(GtkWidget *, gpointer data)
 const Terminal9NativePluginV1 native_plugin {
     TERMINAL9_NATIVE_PLUGIN_ABI_VERSION,
     sizeof(Terminal9NativePluginV1),
-    "clientweb",
-    "terminal9-CLIentweb",
+    "clientweb-2.0",
+    "terminal9-CLIentweb 2.0",
     create_native_window_widget,
     destroy_native_window_widget
 };

@@ -54,7 +54,7 @@ are provided for legacy compatibility, not security-sensitive integrity checks.
 
 ## Terminal9 Plugin
 
-`clientweb-terminal9.bash` integrates ClientWeb with Terminal9's interactive
+`clientweb-2.0-terminal9.bash` integrates ClientWeb with Terminal9's interactive
 Bash shell. Terminal9 2.8.5's native GTK plugin ABI gives ClientWeb the full
 window content area while preserving Terminal9's native window, titlebar,
 File/Edit/View/Help menus, and window controls. ClientWeb contributes its Edit
@@ -63,7 +63,7 @@ remain native.
 Load the shell commands from a Terminal9 pane with:
 
 ```sh
-plugin "/home/user/CascadeProjects/clientweb_terminal9_plugin-2.0/clientweb-terminal9.bash"
+plugin "/path/to/clientweb-2.0-terminal9.bash"
 ```
 
 The `plugin` command loads the Bash functions in the current pane and saves a
@@ -76,18 +76,33 @@ zoom, history, bookmarks, shortcuts, and hashing remain available.
 
 The GTK module uses CEF windowless rendering instead of native child-window
 embedding. Build it with `make clientweb-native-plugin`; the Bash command
-builds it when needed and installs `clientweb-native.so` and
+builds it when needed and installs `clientweb-2.0-native.so` and
 `cef-browser-helper.bin` to
 `${XDG_CONFIG_HOME:-$HOME/.config}/terminal9/plugins` before launching
-Terminal9 2.8.5 or newer.
+Terminal9 2.8.5 or newer. It removes the previous user-installed
+`clientweb-native.so` and `clientweb-terminal9.bash`, and refuses to fall back
+to a legacy WebKit checkout.
+Legacy user launcher/module cleanup runs when the Bash launcher is loaded,
+before the first browser launch. It also updates a known legacy
+`~/.local/bin/clientweb` symlink to this checkout.
+
+Terminal9 2.8.8 supports the cleanup manifest installed by this launcher.
+Selecting it in `delete plugins` removes the installed Bash launcher, native
+module, CEF helper, cleanup manifest, and registered Terminal9 plugin-data
+directories. Source checkouts, the standalone command link, browser data under
+the XDG data directory, logs, downloads, and the cached CEF SDK are retained.
+Close running browser windows before uninstalling; loaded shell definitions
+remain until the pane closes.
+
 `clientweb_gui <address>` explicitly opens that standalone graphical app;
 `clientweb_here <address>` is the optional text-only mode for the current pane.
 `url private <address>` embeds a private ClientWeb workspace.
 `hashfile [--algorithm TYPE] FILE...` hashes files in the current pane.
 
-Set `CLIENTWEB_PLUGIN_ROOT` or `CLIENTWEB_LAUNCHER` if you move the ClientWeb
-files. Set `TERMINAL9_BINARY` to the Terminal9 2.8.5 executable when using a
-custom build or launching from outside Terminal9. Terminal9's shell history
+Set `CLIENTWEB_PLUGIN_ROOT` or `CLIENTWEB_LAUNCHER` to the 2.0 CEF checkout if
+you move the ClientWeb files; legacy WebKit paths are never selected. Set
+`TERMINAL9_BINARY` to the Terminal9 2.8.5 executable when using a custom build
+or launching from outside Terminal9. Terminal9's shell history
 remains separate from ClientWeb's website history.
 
 In graphical ClientWeb mode, the webpage renders directly beneath the ClientWeb
@@ -122,9 +137,9 @@ across them; it is discarded when the private session ends. Tabs opened there
 remain private, and its terminal prompt is pink.
 
 In the terminal, use Ctrl+Shift+C / Ctrl+Shift+V or Ctrl+Insert / Shift+Insert
-to copy and paste. Ctrl+Shift+A selects all terminal text. Ctrl+C copies when
-text is selected and otherwise interrupts the foreground process. Browser pages
-and the address field retain their normal browser editing shortcuts.
+to copy and paste. Ctrl+Shift+A selects all terminal text. Ctrl+Shift+C copies
+selected text; Ctrl+C interrupts the foreground process when no text is selected.
+Browser pages and the address field retain their normal browser editing shortcuts.
 Shift+Arrow extends a visible selection from the terminal cursor, wrapping
 across rows; Ctrl+Shift+C copies it and Esc clears it.
 Right-click the terminal for Copy, Paste, Select All, and Clear Selection. Use
