@@ -5,6 +5,27 @@ through CEF. Its embedded Blink engine renders ordinary CSS, images,
 JavaScript, forms, media, and responsive layouts without launching an external
 browser.
 
+## Install
+
+Install the Terminal9 plugin from a Terminal9 pane:
+
+```sh
+plugin "/path/to/clientweb-2.1-terminal9.bash"
+```
+
+Run the standalone terminal/browser window by executing the built binary:
+
+```sh
+./clientweb-app
+```
+
+Install it system-wide by copying it into `/usr/local/bin` together with its
+CEF helper, which must sit next to the binary:
+
+```sh
+sudo cp clientweb-app cef-browser-helper.bin /usr/local/bin/
+```
+
 ## Run
 
 ```sh
