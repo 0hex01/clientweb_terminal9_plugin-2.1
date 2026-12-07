@@ -39,7 +39,7 @@ class TargetTests(unittest.TestCase):
         self.assertIn("StartDownload(url)", source)
         self.assertIn("void ClientWebCefView::OnPaint", source)
         self.assertIn("cef-browser-helper.bin", source)
-        self.assertIn('"clientweb-2.0"', source)
+        self.assertIn('"clientweb-2.1"', source)
         self.assertIn("CLIENTWEB_ENABLE_GPU", source)
         self.assertNotIn('dlopen("libwebkit2gtk-4.1.so.0"', source)
         self.assertIn("-lcef", makefile)

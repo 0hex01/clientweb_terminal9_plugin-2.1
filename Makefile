@@ -1,7 +1,7 @@
 CXX ?= g++
 PKG_CONFIG ?= pkg-config
 CXXFLAGS ?= -O2 -Wall -Wextra -std=c++20
-CEF_ROOT ?= $(HOME)/.cache/clientweb/cef/cef_binary_156.0.34+g69a489b+chromium-156.0.8078.129_linux64_minimal
+CEF_ROOT ?= $(HOME)/.cache/clientweb/cef/cef_binary_156.0.31+ge603d97+chromium-156.0.8078.146_linux64_minimal
 CEF_WRAPPER := $(CEF_ROOT)/build/libcef_dll_wrapper/libcef_dll_wrapper.a
 GTK_VTE_CFLAGS := $(shell $(PKG_CONFIG) --cflags gtk+-3.0 vte-2.91)
 GTK_VTE_LIBS := $(shell $(PKG_CONFIG) --libs gtk+-3.0 vte-2.91)

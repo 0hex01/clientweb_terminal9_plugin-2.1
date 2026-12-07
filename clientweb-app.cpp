@@ -604,7 +604,7 @@ static void set_window_title(ClientWebWindow *owner, const gchar *title)
     if (!owner || !title)
         return;
     const gchar *display_title = owner->embedded
-        ? "terminal9-CLIentWeb 2.0" : title;
+        ? "terminal9-CLIentWeb 2.1" : title;
     gtk_window_set_title(GTK_WINDOW(owner->window), display_title);
     if (owner->header_bar)
         gtk_header_bar_set_title(GTK_HEADER_BAR(owner->header_bar),
@@ -6443,8 +6443,8 @@ void destroy_native_window_widget(GtkWidget *, gpointer data)
 const Terminal9NativePluginV1 native_plugin {
     TERMINAL9_NATIVE_PLUGIN_ABI_VERSION,
     sizeof(Terminal9NativePluginV1),
-    "clientweb-2.0",
-    "terminal9-CLIentweb 2.0",
+    "clientweb-2.1",
+    "terminal9-CLIentweb 2.1",
     create_native_window_widget,
     destroy_native_window_widget
 };

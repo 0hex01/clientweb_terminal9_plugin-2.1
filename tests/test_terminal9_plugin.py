@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 
-PLUGIN = Path(__file__).resolve().parents[1] / "clientweb-2.0-terminal9.bash"
+PLUGIN = Path(__file__).resolve().parents[1] / "clientweb-2.1-terminal9.bash"
 
 
 class Terminal9PluginTests(unittest.TestCase):
@@ -73,7 +73,7 @@ class Terminal9PluginTests(unittest.TestCase):
                                  launcher=launcher, terminal9=terminal9)
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("plugin=clientweb-2.0\n", result.stdout)
+        self.assertIn("plugin=clientweb-2.1\n", result.stdout)
         self.assertIn(
             f"module_dir={self.config_home / 'terminal9/plugins'}\n",
             result.stdout)
@@ -85,10 +85,10 @@ class Terminal9PluginTests(unittest.TestCase):
             home = Path(directory)
             copied_plugin_dir = home / ".config/terminal9/plugins"
             copied_plugin_dir.mkdir(parents=True)
-            copied_launcher = copied_plugin_dir / "clientweb-2.0-terminal9.bash"
+            copied_launcher = copied_plugin_dir / "clientweb-2.1-terminal9.bash"
             copied_launcher.write_bytes(PLUGIN.read_bytes())
 
-            versioned = home / "CascadeProjects/clientweb_terminal9_plugin-2.0"
+            versioned = home / "CascadeProjects/clientweb_terminal9_plugin-2.1"
             legacy = home / "CascadeProjects/clientweb_terminal9_plugin"
             for root in (versioned, legacy):
                 root.mkdir(parents=True)
@@ -125,7 +125,7 @@ class Terminal9PluginTests(unittest.TestCase):
                 extra_env={"CLIENTWEB_PLUGIN_ROOT": str(legacy)})
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("plugin=clientweb-2.0\n", result.stdout)
+        self.assertIn("plugin=clientweb-2.1\n", result.stdout)
         self.assertNotIn("legacy", result.stdout)
 
     def test_private_url_uses_embedded_ephemeral_clientweb(self):
@@ -135,7 +135,7 @@ class Terminal9PluginTests(unittest.TestCase):
                                  launcher=launcher, terminal9=terminal9)
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("plugin=clientweb-2.0\n", result.stdout)
+        self.assertIn("plugin=clientweb-2.1\n", result.stdout)
         self.assertIn(
             f"module_dir={self.config_home / 'terminal9/plugins'}\n",
             result.stdout)
@@ -189,7 +189,7 @@ class Terminal9PluginTests(unittest.TestCase):
             result.stdout)
         self.assertTrue(
             (self.config_home /
-             "terminal9/plugins/clientweb-2.0-native.so").is_file())
+             "terminal9/plugins/clientweb-2.1-native.so").is_file())
         self.assertTrue(
             (self.config_home / "terminal9/plugins/cef-browser-helper.bin").is_file())
         self.assertIn("url=normalized:https://example.com\n", result.stdout)
@@ -212,14 +212,14 @@ class Terminal9PluginTests(unittest.TestCase):
                            "XDG_CONFIG_HOME": str(config_home)})
 
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("plugin=clientweb-2.0\n", result.stdout)
+            self.assertIn("plugin=clientweb-2.1\n", result.stdout)
             self.assertEqual(
-                (plugin_dir / "clientweb-2.0-native.so").read_bytes(),
+                (plugin_dir / "clientweb-2.1-native.so").read_bytes(),
                 module.read_bytes())
-            manifest = plugin_dir / "clientweb-2.0-terminal9.bash.manifest"
+            manifest = plugin_dir / "clientweb-2.1-terminal9.bash.manifest"
             self.assertIn("file cef-browser-helper.bin",
                           manifest.read_text(encoding="ascii"))
-            self.assertIn("data clientweb-2.0",
+            self.assertIn("data clientweb-2.1",
                           manifest.read_text(encoding="ascii"))
             self.assertFalse(legacy_module.exists())
             self.assertFalse(legacy_launcher.exists())
@@ -244,8 +244,8 @@ class Terminal9PluginTests(unittest.TestCase):
             self.assertFalse((plugin_dir / "clientweb-terminal9.bash").exists())
             self.assertTrue(
                 (plugin_dir /
-                 "clientweb-2.0-terminal9.bash.manifest").is_file())
-            self.assertFalse((plugin_dir / "clientweb-2.0-native.so").exists())
+                 "clientweb-2.1-terminal9.bash.manifest").is_file())
+            self.assertFalse((plugin_dir / "clientweb-2.1-native.so").exists())
 
     def test_install_migrates_legacy_standalone_command_link(self):
         with tempfile.TemporaryDirectory() as directory:

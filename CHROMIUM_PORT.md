@@ -1,6 +1,6 @@
 # ClientWeb 2.0 Chromium Port
 
-This tree is the isolated 2.0 port. The 1.0 standalone and plugin trees remain
+This tree is the isolated 2.1 port. The 1.0 standalone and plugin trees remain
 unchanged.
 
 The latest incident log, `debug-3402832.log`, confirms that WebKitGTK marked
@@ -20,11 +20,11 @@ with Cairo, rather than embedding a native child window. GPU acceleration is
 disabled by default because it crashes on this host; set
 `CLIENTWEB_ENABLE_GPU=1` to opt in.
 
-The 1.0 WebKitGTK projects remain as source checkouts, but 2.0 does not
+The 1.0 WebKitGTK projects remain as source checkouts, but 2.1 does not
 silently fall back to WebKit. The CEF SDK stays in the user cache. The plugin
-launcher installs the subprocess helper alongside `clientweb-2.0-native.so`,
+launcher installs the subprocess helper alongside `clientweb-2.1-native.so`,
 removes the old user-installed module and Bash launcher, and uses the distinct
-native plugin ID `clientweb-2.0`.
+native plugin ID `clientweb-2.1`.
 
 ## Port status
 

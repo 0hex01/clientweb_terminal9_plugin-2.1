@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 
-VERSION = "2.0"
+VERSION = "2.1"
 SEARCH_URL = "https://duckduckgo.com/?"
 SUPPORTED_SCHEMES = {"http", "https", "ftp", "file"}
 PROJECT_DIR = Path(__file__).resolve().parent

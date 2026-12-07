@@ -110,7 +110,7 @@ def main(host):
         env = os.environ.copy()
         env.update(HOME=tmp, XDG_CONFIG_HOME=str(home / "config"),
                    XDG_DATA_HOME=str(home / "data"), XDG_STATE_HOME=str(home / "state"),
-                   TERMINAL9_WINDOW_PLUGIN="clientweb-2.0",
+                   TERMINAL9_WINDOW_PLUGIN="clientweb-2.1",
                    TERMINAL9_NATIVE_PLUGIN_DIR=str(ROOT),
                    CLIENTWEB_CEF_HELPER=str(ROOT / "cef-browser-helper.bin"),
                    CLIENTWEB_INITIAL_URL=base + "/normal",

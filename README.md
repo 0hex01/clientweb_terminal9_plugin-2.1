@@ -16,14 +16,7 @@ clientweb help
 clientweb hash --algorithm sha256 ./archive.tar
 ```
 
-For the short `clientweb` command to work from any directory, add it to your
-local command path:
-
-```sh
-ln -s "$HOME/CascadeProjects/clientweb_terminal9_plugin-2.0/clientweb" "$HOME/.local/bin/clientweb"
-```
-
-After that, `clientweb` opens the terminal emulator. From its shell, run:
+##Commands
 
 ```sh
 url https://example.com
@@ -54,16 +47,17 @@ are provided for legacy compatibility, not security-sensitive integrity checks.
 
 ## Terminal9 Plugin
 
-`clientweb-2.0-terminal9.bash` integrates ClientWeb with Terminal9's interactive
+`clientweb-2.1-terminal9.bash` integrates ClientWeb with Terminal9's interactive
 Bash shell. Terminal9 2.8.5's native GTK plugin ABI gives ClientWeb the full
 window content area while preserving Terminal9's native window, titlebar,
 File/Edit/View/Help menus, and window controls. ClientWeb contributes its Edit
 and Web menus to the host menu bar; its browser controls and keyboard shortcuts
 remain native.
 Load the shell commands from a Terminal9 pane with:
+(first download or clone repository)
 
 ```sh
-plugin "/path/to/clientweb-2.0-terminal9.bash"
+plugin "/path/to/clientweb-2.1-terminal9.bash"
 ```
 
 The `plugin` command loads the Bash functions in the current pane and saves a
@@ -76,7 +70,7 @@ zoom, history, bookmarks, shortcuts, and hashing remain available.
 
 The GTK module uses CEF windowless rendering instead of native child-window
 embedding. Build it with `make clientweb-native-plugin`; the Bash command
-builds it when needed and installs `clientweb-2.0-native.so` and
+builds it when needed and installs `clientweb-2.1-native.so` and
 `cef-browser-helper.bin` to
 `${XDG_CONFIG_HOME:-$HOME/.config}/terminal9/plugins` before launching
 Terminal9 2.8.5 or newer. It removes the previous user-installed
@@ -99,7 +93,7 @@ remain until the pane closes.
 `url private <address>` embeds a private ClientWeb workspace.
 `hashfile [--algorithm TYPE] FILE...` hashes files in the current pane.
 
-Set `CLIENTWEB_PLUGIN_ROOT` or `CLIENTWEB_LAUNCHER` to the 2.0 CEF checkout if
+Set `CLIENTWEB_PLUGIN_ROOT` or `CLIENTWEB_LAUNCHER` to the 2.1 CEF checkout if
 you move the ClientWeb files; legacy WebKit paths are never selected. Set
 `TERMINAL9_BINARY` to the Terminal9 2.8.5 executable when using a custom build
 or launching from outside Terminal9. Terminal9's shell history
